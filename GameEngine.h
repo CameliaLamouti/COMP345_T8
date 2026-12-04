@@ -137,6 +137,13 @@ public:
 
     // Returns the player who owns every territory of the map, nullptr if there is none
     Player* getWinner() const;
+
+    // Parses and runs the tournament described by the option string
+    void handleTournament(Command* command);
+
+    // Runs the tournament with the given parameters and returns the report text (also written to the log file)
+    std::string runTournament(const std::vector<std::string>& mapFiles, const std::vector<std::string>& strategyNames,
+                              int gamesPerMap, int maxTurns);
 };
 
 #endif

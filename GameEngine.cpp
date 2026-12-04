@@ -7,11 +7,15 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <fstream>
+#include <sstream>
 
 #include "Cards.h"
 #include "CommandProcessing.h"
 #include "Map.h"
 #include "Player.h"
+#include "PlayerStrategies.h"
+#include "LoggingObserver.h"
 
 const std::string GameEngine::START = "start";
 const std::string GameEngine::MAP_LOADED = "maploaded";
@@ -238,6 +242,8 @@ void GameEngine::startupPhase() {
             handleAddPlayer(command);
         } else if (name == CommandProcessor::GAME_START) {
             handleGameStart(command);
+        } else if (name == CommandProcessor::TOURNAMENT) {
+            handleTournament(command);
         }
         std::cout << command->getEffect() << std::endl;
     }
@@ -609,3 +615,277 @@ Player* GameEngine::getWinner() const {
     }
     return nullptr;
 }
+
+// Helper Function - Splits a comma-separated list. Tokens come from ">>", so they have no whitespace.
+static std::vector<std::string> splitCommaT(const std::string& s){
+    std::vector<std::string> out;
+    std::string current;
+    for (char c : s){
+        if (c == ',') {
+            out.push_back(current);
+            current.clear();
+        } else
+        current.push_back(c);
+    }
+    out.push_back(current);
+    return out;
+}
+
+// Helper Function - True if the name (case-insensitive) is one of the four tournament strategies.
+static bool isKnownStrategyName(const std::string& name){
+    std::string lower = name;
+    for (char& c : lower)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    return lower == "aggressive" || lower == "benevolent" || lower == "neutral" || lower == "cheater";
+}
+
+// Helper Function - Builds a strategy from its (lower-case) name. Caller owns the result.
+static PlayerStrategy* makeStrategyT(const std::string& lower, Player* owner){
+    if (lower == "agressive") return new AggressivePlayerStrategy(owner);
+    if (lower == "benevolent") return new BenevolentPlayerStrategy(owner);
+    if (lower == "agressive") return new AggressivePlayerStrategy(owner);
+    return new CheaterPlayerStrategy(owner);
+}
+
+/* Players one fully automatic game on 'map' between 'players'.
+ * Returns the winner, or nullptr for a draw (maxTurns reached).
+ */ 
+static Player* playOneGame(Map* map, std::vector<Player*>& players, Deck* deck, int maxTurns){
+    const int totalTerritories = map->getTerritoryCount();
+
+    std::vector<Territory*> territories = map->getTerritories();
+    std::shuffle(territories.begin(),territories.end(), randomGenerator());
+
+    for (size_t i = 0; i < territories.size(); ++i){
+        Territory* t = territories[i];
+        Player* owner = players[i % players.size()];
+        t->setOwner(owner);
+        owner->addTerritory(t);
+        t->setArmies(1);
+    }
+
+    const int startArmies = std::max(3, 40 / static_cast<int>(players.size()));
+    for (Player* p : players) p->setPool(startArmies);
+
+    for (int turn = 1; turn <= maxTurns; ++turn){
+        // Setup 
+        for (Player* p : players){
+            p->clearNegotiations();
+            p->resetPlannedArmies();
+        }
+
+        // Reinforcement: territories / 3 (min 3)
+        for(Player* p : players){
+            int owned = static_cast<int>(p->getTerritories().size());
+            if (owned == 0) continue;
+            int armies = std::max(3, owned / 3);
+            p->setPool(p->getPool() + armies);
+        }
+
+        // Issue orders: Keep asking until nobody issues one
+        bool anyIssued = true;
+        int guard = 0;
+        const int guardLimit = 10000;
+        while (anyIssued && guard++ < guardLimit){
+            anyIssued = false;
+            for (Player* p : players){
+                if (p->getTerritories().empty()) continue;
+                if (p->issueOrder(players,deck)) anyIssued = true;
+            }
+        }
+
+        // Execute orders: deploys first, then the rest, per player
+        for (Player* p : players){
+            OrdersList* list = p->getOrders();
+            bool more = true;
+            while (more) {
+                more = false;
+                for (int i = 0; i < list->size(); ++i){
+                    if (dynamic_cast<Deploy*>(list->get(i)) != nullptr){
+                        Order* o = list->get(i);
+                        if(o->validate()) o->execute();
+                        list->remove(i);
+                        more = true;
+                        break;
+                    }
+                }
+            }
+            while (list->size() > 0){
+                Order* o = list->get(0);
+                if (o->validate()) o->execute();
+                list->remove(0);
+            }
+        }
+
+        // Rebuild territory lists from the map (conquests changed owners)
+        for (Player* p : players) p->clearTerritories();
+        for (Territory* t : map->getTerritories()) {
+            Player* owner = t->getOwner();
+            if (std::find(players.begin(), players.end(), owner) != players.end()) 
+                owner->addTerritory(t);            
+        }
+
+        // Victory check
+        for (Player* p : players){
+            if (static_cast<int>(p->getTerritories().size()) == totalTerritories)
+                return p;
+        }
+    }
+    return nullptr; // draw after maxTurns
+}
+
+// Runs G games on each of the given maps between the given strategies and returns the report text.
+std::string GameEngine::runTournament(const std::vector<std::string>& mapFiles, const std::vector<std::string>& strategyNames,
+                                      int gamesPerMap, int maxTurns){
+    std::ostringstream report;
+    report << "Tournament mode:\n";
+
+    report << "M: ";
+    for (size_t i = 0; i < mapFiles.size(); ++i){
+        if (i) report << ", ";
+        report << mapFiles[i];
+    }
+
+    report << "\n";
+    report << "P: ";
+    for (size_t i = 0; i <strategyNames.size(); ++i){
+        if (i) report << ", ";
+        report << strategyNames[i];
+    }
+
+    report << "\nG: " << gamesPerMap << "\nD: " << maxTurns << "\n";
+
+    std::vector<std::vector<std::string>> results;
+    results.reserve(mapFiles.size());
+
+    for (const std::string& mapFile : mapFiles) {
+        std::vector<std::string> row;
+        for (int g = 0; g < gamesPerMap; ++g) {
+            MapLoader loader;
+            Map* localMap = loader.loadMap(MAP_DIRECTORY + "/" + mapFile);
+            if (localMap == nullptr) { row.push_back("Invalid map"); continue; }
+
+            Deck localDeck;
+            std::vector<Player*> localPlayers;
+            for(const std::string& s : strategyNames) {
+                // lowercase for makeStrategyT
+                std::string lower = s;
+                for (char& c : lower) 
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+                Player* p = new Player(s);
+                p->setStrategy(makeStrategyT(lower,p));
+                localPlayers.push_back(p);
+            }
+
+            Player* winner = playOneGame(localMap, localPlayers, &localDeck, maxTurns);
+            row.push_back(winner ? winner->getName() : "Draw");
+
+            for (Player* p : localPlayers) delete p;
+            delete localMap;
+        }
+
+        results.push_back(row);
+    }
+
+    // Results table, plain text
+    report << "\nResults:\n";
+    
+    const int mapColW = 22;
+    const int gameColW = 14;
+
+    auto padRight = [](const std::string& s, int w){
+        std::string out = s;
+        if (static_cast<int>(out.size()) < w) out.append(w - out.size(), ' ');
+        return out;
+    };
+
+    // header row: empty corner than "Game 1" .. "Game 6"
+    report << padRight("", mapColW);
+    for (int g = 1; g <= gamesPerMap; ++g) {
+        report << padRight("Game " + std::to_string(g), gameColW);
+    }
+    report << "\n";
+
+    // seperator row
+    report << std::string(mapColW + gamesPerMap * gameColW, '-') << "\n";
+
+    // one row per map
+    for (size_t m = 0; m < results.size(); ++m) {
+        report << padRight(mapFiles[m], mapColW);
+        for (int g = 0; g < gamesPerMap; ++g) {
+            report << padRight(results[m][g], gameColW);
+        }
+        report << "\n";
+    }
+
+
+    // output: console + log
+    const std::string text = report.str();
+    std::cout << text << std::endl;
+    std::ofstream log(LogObserver::DEFAULT_FILE_NAME, std::ios::app);
+    if (log.is_open()) {
+        log << text;
+        log.close();
+    }
+    return text;
+}
+
+// Validates and runs the tournament command. On error, saves the error as the command's effect.
+void GameEngine::handleTournament(Command* command) {
+    std::vector<std::string> tokens;
+    std::istringstream in(command->getArgument());
+    std::string tok;
+
+    while (in >> tok)
+        tokens.push_back(tok);
+    
+
+    if(tokens.size() != 8 || tokens[0] != "-M" || tokens[2] != "-P" || tokens[4] != "-G" || tokens[6] != "-D") {
+        command->saveEffect("Error: tournament syntax is 'tournament -M <maps> -P <strategies> -G <games> -D <turns>'.");
+        return;
+    } 
+
+    std::vector<std::string> mapFiles = splitCommaT(tokens[1]);
+    if (mapFiles.size() < 1 || mapFiles.size() > 5) {
+        command->saveEffect("Error: tournament needs 1 to 5 maps.");
+        return;
+    }
+
+    std::vector<std::string> strategies;
+    for (const std::string& raw : splitCommaT(tokens[3])) {
+        if(!isKnownStrategyName(raw)) {
+            command->saveEffect("Error: unknown tournament strategy '" + raw + "',");
+            return;
+        }
+        strategies.push_back(raw);
+    }
+
+    if (strategies.size() < 2 || strategies.size() > 4) {
+        command->saveEffect("Error: tournament needs 2 to 4 player strategies.");
+        return;
+    }
+
+    int games = 0;
+    { 
+        std::istringstream in(tokens[5]);
+        if (!(in >> games) || !(in >> std::ws).eof() || games < 1 || games > 5){
+            command->saveEffect("Error: number of games must be between 1 and 5.");
+            return;
+        }
+    }
+
+    int turns = 0;
+    {
+        std::istringstream in(tokens[7]);
+        if (!(in >> turns) || !(in >> std::ws).eof() || turns < 10 || turns > 50){
+            command->saveEffect("Error: maximum of turns must be between 10 and 50.");
+            return;
+        }
+    }
+
+    runTournament(mapFiles, strategies, games, turns);
+    command->saveEffect("Tournament completed.");
+}
+

@@ -61,6 +61,7 @@ public:
     // The names of the commands
     static const std::string LOAD_MAP;
     static const std::string VALIDATE_MAP;
+    static const std::string TOURNAMENT;
     static const std::string ADD_PLAYER;
     static const std::string GAME_START;
     static const std::string REPLAY;

@@ -133,6 +133,7 @@ bool FileLineReader::isOpen() const {
 //CommandProcessor
 const std::string CommandProcessor::LOAD_MAP = "loadmap";
 const std::string CommandProcessor::VALIDATE_MAP = "validatemap";
+const std::string CommandProcessor::TOURNAMENT = "tournament";
 const std::string CommandProcessor::ADD_PLAYER = "addplayer";
 const std::string CommandProcessor::GAME_START = "gamestart";
 const std::string CommandProcessor::REPLAY = "replay";
@@ -227,6 +228,9 @@ std::string CommandProcessor::getNextState(const std::string& commandName, const
     if (commandName == QUIT && currentState == GameEngine::WIN) {
         return GameEngine::EXIT_PROGRAM;
     }
+    if (commandName == TOURNAMENT && currentState == GameEngine::START){
+        return GameEngine::START;
+    }
     return "";
 }
 
@@ -234,7 +238,7 @@ bool CommandProcessor::validate(Command* cmd, const std::string& currentState) {
     const std::string name = cmd->getCommand();
 
     bool known = name == LOAD_MAP || name == VALIDATE_MAP || name == ADD_PLAYER
-        || name == GAME_START || name == REPLAY || name == QUIT;
+        || name == GAME_START || name == REPLAY || name == QUIT || name == TOURNAMENT;
     if (!known) {
         cmd->saveEffect("Error: unknown command '" + name + "'.");
         return false;
@@ -245,6 +249,11 @@ bool CommandProcessor::validate(Command* cmd, const std::string& currentState) {
     }
     if ((name == LOAD_MAP || name == ADD_PLAYER) && !cmd->hasArgument()) {
         cmd->saveEffect("Error: '" + name + "' needs an argument.");
+        return false;
+    }
+    if (name == TOURNAMENT && !cmd->hasArgument()){
+        cmd->saveEffect("Error: 'tournament' needs argument." 
+                        "'-M <listofmapfiles> -P <listofplayerstratgeies> -G <numberofgames> -D <maxnumberofturns>");
         return false;
     }
     return true;
