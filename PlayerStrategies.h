@@ -6,7 +6,6 @@
 // represents one kind of player. The strategy of a player can be replaced
 // at any time with Player::setStrategy().
 //
-// The concrete strategies are skeletons for now: their methods do nothing.
 
 #ifndef PLAYERSTRATEGIES_H
 #define PLAYERSTRATEGIES_H
@@ -96,6 +95,9 @@ public:
     std::string getName() const override;
 
     friend std::ostream& operator<<(std::ostream& out, const AggressivePlayerStrategy& strategy);
+
+private:
+    bool hasEnemyNeighbor(const Territory* territory) const;   // Tells whether a neighbor of the territory belongs to another player
 };
 
 // ============================================================

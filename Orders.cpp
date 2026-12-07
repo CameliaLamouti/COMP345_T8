@@ -17,6 +17,12 @@
 static Player *neutralPlayer()
 {
     static Player neutral("Neutral");
+    static bool strategySet = false;
+    if (!strategySet)
+    {
+        neutral.setStrategy(new NeutralPlayerStrategy(&neutral));   // it never issues orders
+        strategySet = true;
+    }
     return &neutral;
 }
 
@@ -255,6 +261,14 @@ void Advance::execute()
         // The target belongs to someone else: battle. Each attacking army has a
         // 60% chance to kill a defender, each defending army a 70% chance to kill
         // an attacker.
+        // A Neutral player that is attacked becomes Aggressive, whatever the result of the battle.
+        Player *defender = to->getOwner();
+        bool neutralAttacked = defender != nullptr && defender->getStrategy()->getName() == "Neutral";
+        if (neutralAttacked)
+        {
+            defender->setStrategy(new AggressivePlayerStrategy(defender));
+        }
+
         int atk = *armies, def = to->getArmies();
         int atkKills = 0, defKills = 0;
         for (int i = 0; i < atk; ++i)
@@ -277,19 +291,11 @@ void Advance::execute()
         if (defLeft == 0 && atkLeft > 0)
         {
             // Every defender died: the surviving attackers occupy the territory.
-            Player *previousOwner = to->getOwner();
             to->setOwner(player);
             to->setArmies(atkLeft);
             *conquered = true;
             oss << "attack on " << to->getName() << " succeeded: captured with "
                 << atkLeft << " armies";
-
-            // If the previous owner was Neutral, turn them Aggressive
-            if (previousOwner != nullptr && previousOwner->getStrategy()->getName() == "Neutral")
-            {
-                previousOwner->setStrategy(new AggressivePlayerStrategy(previousOwner));
-                oss << " (" << previousOwner->getName() << " was Neutral and is now Aggressive)";
-            }
         }
         else
         {
@@ -298,6 +304,10 @@ void Advance::execute()
             from->setArmies(from->getArmies() + atkLeft);
             oss << "attack on " << to->getName() << " failed: defender has "
                 << defLeft << " armies left";
+        }
+        if (neutralAttacked)
+        {
+            oss << " (" << defender->getName() << " was Neutral and is now Aggressive)";
         }
     }
     setEffect(oss.str());
