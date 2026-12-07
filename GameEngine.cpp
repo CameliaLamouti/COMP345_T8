@@ -642,10 +642,11 @@ static bool isKnownStrategyName(const std::string& name){
 
 // Helper Function - Builds a strategy from its (lower-case) name. Caller owns the result.
 static PlayerStrategy* makeStrategyT(const std::string& lower, Player* owner){
-    if (lower == "agressive") return new AggressivePlayerStrategy(owner);
+    if (lower == "aggressive") return new AggressivePlayerStrategy(owner);
     if (lower == "benevolent") return new BenevolentPlayerStrategy(owner);
-    if (lower == "agressive") return new AggressivePlayerStrategy(owner);
-    return new CheaterPlayerStrategy(owner);
+    if (lower == "neutral") return new NeutralPlayerStrategy(owner);
+    if (lower == "cheater") return new CheaterPlayerStrategy(owner);
+    return new NeutralPlayerStrategy(owner);
 }
 
 /* Players one fully automatic game on 'map' between 'players'.
@@ -727,8 +728,14 @@ static Player* playOneGame(Map* map, std::vector<Player*>& players, Deck* deck, 
         }
 
         // Victory check
+        int ownedByPlayers = 0;
+        for (Territory* t : map->getTerritories()){
+            if(std::find(players.begin(), players.end(), t->getOwner()) != players.end())
+                ++ownedByPlayers;
+        }
+        if (ownedByPlayers != totalTerritories) continue;
         for (Player* p : players){
-            if (static_cast<int>(p->getTerritories().size()) == totalTerritories)
+            if(static_cast<int>(p->getTerritories().size()) == ownedByPlayers)
                 return p;
         }
     }
@@ -856,7 +863,7 @@ void GameEngine::handleTournament(Command* command) {
     std::vector<std::string> strategies;
     for (const std::string& raw : splitCommaT(tokens[3])) {
         if(!isKnownStrategyName(raw)) {
-            command->saveEffect("Error: unknown tournament strategy '" + raw + "',");
+            command->saveEffect("Error: unknown tournament strategy '" + raw + "'.");
             return;
         }
         strategies.push_back(raw);
