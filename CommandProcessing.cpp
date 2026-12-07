@@ -3,6 +3,9 @@
 #include <string>
 #include <vector>
 #include <fstream>
+#include <algorithm>
+#include <cctype>
+#include <sstream>
 
 #include "GameEngine.h"
 
@@ -234,6 +237,80 @@ std::string CommandProcessor::getNextState(const std::string& commandName, const
     return "";
 }
 
+// Splits a comma-separated list such as "europe.map,WoW.map" into its items
+static std::vector<std::string> splitList(const std::string& text) {
+    std::vector<std::string> items;
+    std::string item;
+    std::istringstream in(text);
+    while (std::getline(in, item, ',')) {
+        items.push_back(item);
+    }
+    return items;
+}
+
+// Returns the text in lower case
+static std::string toLower(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+// Reads a whole number between minValue and maxValue, returns false if the text is not one
+static bool readNumber(const std::string& text, int minValue, int maxValue, int& value) {
+    std::istringstream in(text);
+    return (in >> value) && (in >> std::ws).eof() && value >= minValue && value <= maxValue;
+}
+
+// Tells whether a list holds the same item twice (case is ignored)
+static bool hasDuplicate(const std::vector<std::string>& items) {
+    for (size_t i = 0; i < items.size(); i++) {
+        for (size_t j = i + 1; j < items.size(); j++) {
+            if (toLower(items[i]) == toLower(items[j])) return true;
+        }
+    }
+    return false;
+}
+
+// Part 2 (tournament): returns why the options of a tournament command are invalid, or "" if they are valid.
+// Expected: -M <1 to 5 different maps> -P <2 to 4 different computer strategies> -G <1 to 5> -D <10 to 50>
+static std::string tournamentProblem(const std::string& argument) {
+    std::vector<std::string> tokens;
+    std::istringstream in(argument);
+    std::string token;
+    while (in >> token) tokens.push_back(token);
+
+    if (tokens.size() != 8 || tokens[0] != "-M" || tokens[2] != "-P" || tokens[4] != "-G" || tokens[6] != "-D") {
+        return "tournament syntax is 'tournament -M <listofmapfiles> -P <listofplayerstrategies> -G <numberofgames> -D <maxnumberofturns>'.";
+    }
+
+    std::vector<std::string> maps = splitList(tokens[1]);
+    if (maps.size() < 1 || maps.size() > 5 || hasDuplicate(maps)) {
+        return "the tournament needs 1 to 5 different maps.";
+    }
+    for (const std::string& map : maps) {
+        if (map.empty()) return "a map file name is empty.";
+    }
+
+    std::vector<std::string> strategies = splitList(tokens[3]);
+    for (const std::string& strategy : strategies) {
+        std::string name = toLower(strategy);
+        if (name != "aggressive" && name != "benevolent" && name != "neutral" && name != "cheater") {
+            return "unknown computer player strategy '" + strategy + "' (Aggressive, Benevolent, Neutral or Cheater).";
+        }
+    }
+    if (strategies.size() < 2 || strategies.size() > 4 || hasDuplicate(strategies)) {
+        return "the tournament needs 2 to 4 different computer player strategies.";
+    }
+
+    int value = 0;
+    if (!readNumber(tokens[5], 1, 5, value)) {
+        return "the number of games must be between 1 and 5.";
+    }
+    if (!readNumber(tokens[7], 10, 50, value)) {
+        return "the maximum number of turns must be between 10 and 50.";
+    }
+    return "";
+}
+
 bool CommandProcessor::validate(Command* cmd, const std::string& currentState) {
     const std::string name = cmd->getCommand();
 
@@ -251,10 +328,13 @@ bool CommandProcessor::validate(Command* cmd, const std::string& currentState) {
         cmd->saveEffect("Error: '" + name + "' needs an argument.");
         return false;
     }
-    if (name == TOURNAMENT && !cmd->hasArgument()){
-        cmd->saveEffect("Error: 'tournament' needs argument." 
-                        "'-M <listofmapfiles> -P <listofplayerstratgeies> -G <numberofgames> -D <maxnumberofturns>");
-        return false;
+    // Part 2: every option of the tournament command is checked here, before the game engine runs it
+    if (name == TOURNAMENT) {
+        std::string problem = tournamentProblem(cmd->getArgument());
+        if (!problem.empty()) {
+            cmd->saveEffect("Error: " + problem);
+            return false;
+        }
     }
     return true;
 }

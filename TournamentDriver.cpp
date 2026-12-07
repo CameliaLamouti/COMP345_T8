@@ -6,7 +6,8 @@
 //  (2) GameEngine executes it and produces the results table.
 //  (3) G games are played on each of the M maps between 2-4 computer strategies.
 //  (4) A game is a draw after D turns.
-//  (5) Bad options are rejected with a logged effect and nothing runs.
+//  (5) Bad options are rejected by the CommandProcessor (the error is saved as the
+//      command's effect) and nothing runs.
 //
 //  Compile: g++ -std=c++17 TournamentDriver.cpp GameEngine.cpp CommandProcessing.cpp
 //           Player.cpp PlayerStrategies.cpp Map.cpp Cards.cpp Orders.cpp LoggingObserver.cpp -o tournamentMode_driver
@@ -40,6 +41,19 @@ void testTournamentMode()
     {
         engine.handleTournament(&cmdA);
         std::cout << cmdA.getEffect() << "\n";
+    }
+
+    // Scenario A2: a second valid tournament where some games end in a draw after D turns
+    std::cout << "\n=== A2. valid tournament command (some games are draws after D turns) ===\n";
+    Command cmdA2("tournament -M europe.map,WoW.map -P Aggressive,Benevolent -G 4 -D 20");
+    if (!processor.validate(&cmdA2, engine.getCurrentState()))
+    {
+        std::cout << "Unexpected rejection: " << cmdA2.getEffect() << "\n";
+    }
+    else
+    {
+        engine.handleTournament(&cmdA2);
+        std::cout << cmdA2.getEffect() << "\n";
     }
 
     // Scenario B: invalid - games out of range
@@ -84,7 +98,20 @@ void testTournamentMode()
         std::cout << cmdD.getEffect() << "\n";
     }
 
-    std::cout << "\nThe results table for A was appended to gamelog.txt.\n";
+    // Scenario E: invalid - the same strategy twice
+    std::cout << "\n=== E. invalid: -P Aggressive,Aggressive (strategies must be different) ===\n";
+    Command cmdE("tournament -M europe.map -P Aggressive,Aggressive -G 2 -D 10");
+    if (!processor.validate(&cmdE, engine.getCurrentState()))
+    {
+        std::cout << "Rejected by validation: " << cmdE.getEffect() << "\n";
+    }
+    else
+    {
+        engine.handleTournament(&cmdE);
+        std::cout << cmdE.getEffect() << "\n";
+    }
+
+    std::cout << "\nThe results tables of A and A2 were appended to gamelog.txt.\n";
 }
 
 int main()

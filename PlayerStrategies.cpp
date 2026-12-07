@@ -1,8 +1,8 @@
 // PlayerStrategies.cpp
 // COMP 345 - Assignment 3 - Part 1: Player strategy pattern
 // Implementation of the classes declared in PlayerStrategies.h.
-// HumanPlayerStrategy asks the user (through the console) what to do.
-// The other concrete strategies are skeletons: issueOrder(), toAttack() and toDefend() do nothing yet.
+// HumanPlayerStrategy asks the user (through the console) what to do; the
+// Aggressive, Benevolent, Neutral and Cheater strategies decide automatically.
 
 #include "PlayerStrategies.h"
 
@@ -761,6 +761,14 @@ AggressivePlayerStrategy &AggressivePlayerStrategy::operator=(const AggressivePl
  */
 AggressivePlayerStrategy::~AggressivePlayerStrategy() {}
 
+/**
+ * Aggressive player: first deploys its whole pool on its strongest territory.
+ * Then, one order per call, it attacks: the own territory with the most armies
+ * left that is next to an enemy advances all those armies to its weakest enemy
+ * neighbor. The armies used are removed from the plan, so it stops once no
+ * territory next to an enemy has armies left (it attacks until it cannot anymore).
+ * Returns false when it has no more orders to issue this turn.
+ */
 bool AggressivePlayerStrategy::issueOrder(const std::vector<Player *> &players, Deck *deck)
 {
     (void)players;
@@ -769,37 +777,101 @@ bool AggressivePlayerStrategy::issueOrder(const std::vector<Player *> &players, 
     if (p->getPool() > 0)
     {
         std::vector<Territory *> defend = toDefend();
-        if (!defend.empty())
+        if (defend.empty())
         {
-            Territory *strongest = defend[0];
-            int armies = p->getPool();
-            if (p->queueOrder(new Deploy(p, strongest, armies)))
-            {
-                p->setPool(0);
-                return true;
-            }
+            return false;
         }
+        Territory *strongest = defend[0];
+        int armies = p->getPool();
+        if (!p->queueOrder(new Deploy(p, strongest, armies)))
+        {
+            return false;
+        }
+        p->setPool(0);
+        (*p->plannedArmies)[strongest] = p->getPlannedArmies(strongest) + armies;
+        return true;
     }
 
-    std::vector<Territory *> attack = toAttack();
-    if (!attack.empty())
+    // the strongest own territory (in armies left this turn) that can attack, and its weakest enemy neighbor
+    Territory *source = nullptr;
+    Territory *target = nullptr;
+    for (Territory *own : *p->territories)
     {
-        Territory *target = attack[0];
-        for (Territory *source : p->getTerritories())
+        int armies = p->getPlannedArmies(own);
+        if (armies <= 0 || (source != nullptr && armies <= p->getPlannedArmies(source)))
         {
-            if (source->isNeighborTo(target) && p->getPlannedArmies(source) > 0)
+            continue;
+        }
+        Territory *weakestEnemy = nullptr;
+        for (Territory *neighbor : own->getNeighbors())
+        {
+            Player *owner = neighbor->getOwner();
+            bool attackable = owner != p && (owner == nullptr || !p->isNegotiatingWith(owner));
+            if (attackable && (weakestEnemy == nullptr || neighbor->getArmies() < weakestEnemy->getArmies()))
             {
-                int armies = p->getPlannedArmies(source);
-                if (p->queueOrder(new Advance(p, source, target, armies)))
+                weakestEnemy = neighbor;
+            }
+        }
+        if (weakestEnemy != nullptr)
+        {
+            source = own;
+            target = weakestEnemy;
+        }
+    }
+    if (source == nullptr)
+    {
+        // no attack left: armies stuck on a territory without enemy neighbor advance
+        // to a neighboring own territory that is on the front, to attack next turn
+        for (Territory *own : *p->territories)
+        {
+            int armies = p->getPlannedArmies(own);
+            if (armies <= 0 || hasEnemyNeighbor(own))
+            {
+                continue;
+            }
+            for (Territory *neighbor : own->getNeighbors())
+            {
+                if (neighbor->getOwner() == p && hasEnemyNeighbor(neighbor))
                 {
+                    if (!p->queueOrder(new Advance(p, own, neighbor, armies)))
+                    {
+                        return false;
+                    }
+                    (*p->plannedArmies)[own] = 0;
                     return true;
                 }
             }
+        }
+        return false;
+    }
+
+    int armies = p->getPlannedArmies(source);
+    if (!p->queueOrder(new Advance(p, source, target, armies)))
+    {
+        return false;
+    }
+    (*p->plannedArmies)[source] = 0;   // these armies are used for this turn
+    return true;
+}
+
+/**
+ * Tells whether one of the territory's neighbors belongs to another player.
+ */
+bool AggressivePlayerStrategy::hasEnemyNeighbor(const Territory *territory) const
+{
+    for (Territory *neighbor : territory->getNeighbors())
+    {
+        if (neighbor->getOwner() != p)
+        {
+            return true;
         }
     }
     return false;
 }
 
+/**
+ * Aggressive player: the enemy territories next to its territories (each listed once).
+ */
 std::vector<Territory *> AggressivePlayerStrategy::toAttack() const
 {
     std::vector<Territory *> result;
@@ -807,7 +879,7 @@ std::vector<Territory *> AggressivePlayerStrategy::toAttack() const
     {
         for (Territory *neighbor : t->getNeighbors())
         {
-            if (neighbor->getOwner() != p)
+            if (neighbor->getOwner() != p && std::find(result.begin(), result.end(), neighbor) == result.end())
             {
                 result.push_back(neighbor);
             }
@@ -816,12 +888,19 @@ std::vector<Territory *> AggressivePlayerStrategy::toAttack() const
     return result;
 }
 
+/**
+ * Aggressive player: defends (deploys on) only its strongest territory that is
+ * next to an enemy, so the armies can attack (its strongest territory if none is).
+ */
 std::vector<Territory *> AggressivePlayerStrategy::toDefend() const
 {
     Territory *strongest = nullptr;
     for (Territory *t : *p->territories)
     {
-        if (strongest == nullptr || t->getArmies() > strongest->getArmies())
+        bool better = strongest == nullptr
+            || (hasEnemyNeighbor(t) && !hasEnemyNeighbor(strongest))
+            || (hasEnemyNeighbor(t) == hasEnemyNeighbor(strongest) && t->getArmies() > strongest->getArmies());
+        if (better)
         {
             strongest = t;
         }
@@ -1053,33 +1132,65 @@ CheaterPlayerStrategy &CheaterPlayerStrategy::operator=(const CheaterPlayerStrat
  */
 CheaterPlayerStrategy::~CheaterPlayerStrategy() {}
 
+/**
+ * Cheater player: once per turn, conquers every territory adjacent to its own
+ * territories, without issuing orders. The territories to conquer are listed
+ * first with toAttack(), so the territories conquered this turn are not used to
+ * conquer even more. targetsChosen marks that the cheater already played this
+ * turn (it is reset by Player::resetPlannedArmies() at the start of every turn).
+ * A Neutral player losing a territory this way is attacked, so it becomes Aggressive.
+ * Always returns false: the cheater never has orders to execute.
+ */
 bool CheaterPlayerStrategy::issueOrder(const std::vector<Player *> &players, Deck *deck)
 {
     (void)players;
     (void)deck;
 
-    for (Territory *t : *p->territories)
+    if (*p->targetsChosen)
     {
-        for (Territory *neighbor : t->getNeighbors())
+        return false;   // already conquered this turn
+    }
+    *p->targetsChosen = true;
+
+    for (Territory *target : toAttack())
+    {
+        Player *previousOwner = target->getOwner();
+        target->setOwner(p);
+        p->addTerritory(target);
+        if (previousOwner != nullptr && previousOwner->getStrategy()->getName() == "Neutral")
         {
-            if (neighbor->getOwner() != p && neighbor->getOwner() != nullptr)
-            {
-                neighbor->setOwner(p);
-                p->addTerritory(neighbor);
-            }
+            previousOwner->setStrategy(new AggressivePlayerStrategy(previousOwner));
         }
     }
     return false;
 }
 
+/**
+ * Cheater player: every territory owned by another player next to its territories (each listed once).
+ */
 std::vector<Territory *> CheaterPlayerStrategy::toAttack() const
 {
-    return std::vector<Territory *>();
+    std::vector<Territory *> result;
+    for (Territory *t : *p->territories)
+    {
+        for (Territory *neighbor : t->getNeighbors())
+        {
+            if (neighbor->getOwner() != p && neighbor->getOwner() != nullptr
+                && std::find(result.begin(), result.end(), neighbor) == result.end())
+            {
+                result.push_back(neighbor);
+            }
+        }
+    }
+    return result;
 }
 
+/**
+ * Cheater player: it never needs to defend, but its territories are the ones it keeps.
+ */
 std::vector<Territory *> CheaterPlayerStrategy::toDefend() const
 {
-    return std::vector<Territory *>();
+    return *p->territories;
 }
 
 /**

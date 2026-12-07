@@ -676,12 +676,20 @@ static Player* playOneGame(Map* map, std::vector<Player*>& players, Deck* deck, 
             p->resetPlannedArmies();
         }
 
-        // Reinforcement: territories / 3 (min 3)
+        // Reinforcement: territories / 3 plus the bonus of every continent owned, at least 3 (same rule as the normal game)
         for(Player* p : players){
             int owned = static_cast<int>(p->getTerritories().size());
             if (owned == 0) continue;
-            int armies = std::max(3, owned / 3);
-            p->setPool(p->getPool() + armies);
+            int armies = owned / GameEngine::TERRITORIES_PER_ARMY;
+            for (int c = 0; c < map->getContinentCount(); ++c) {
+                std::vector<Territory*> members = map->getContinentAt(c)->getTerritories();
+                bool ownsAll = !members.empty();
+                for (Territory* t : members) {
+                    if (t->getOwner() != p) ownsAll = false;
+                }
+                if (ownsAll) armies += map->getContinentAt(c)->getBonus();
+            }
+            p->setPool(p->getPool() + std::max(armies, GameEngine::MIN_REINFORCEMENT));
         }
 
         // Issue orders: Keep asking until nobody issues one
@@ -696,26 +704,34 @@ static Player* playOneGame(Map* map, std::vector<Player*>& players, Deck* deck, 
             }
         }
 
-        // Execute orders: deploys first, then the rest, per player
-        for (Player* p : players){
-            OrdersList* list = p->getOrders();
-            bool more = true;
-            while (more) {
-                more = false;
+        // Execute orders like the normal game: every deploy order first, one player after
+        // the other (round-robin), then the other orders, round-robin.
+        // execute() validates each order itself.
+        bool executed = true;
+        while (executed) {
+            executed = false;
+            for (Player* p : players){
+                OrdersList* list = p->getOrders();
                 for (int i = 0; i < list->size(); ++i){
                     if (dynamic_cast<Deploy*>(list->get(i)) != nullptr){
-                        Order* o = list->get(i);
-                        if(o->validate()) o->execute();
+                        list->get(i)->execute();
                         list->remove(i);
-                        more = true;
+                        executed = true;
                         break;
                     }
                 }
             }
-            while (list->size() > 0){
-                Order* o = list->get(0);
-                if (o->validate()) o->execute();
-                list->remove(0);
+        }
+        executed = true;
+        while (executed) {
+            executed = false;
+            for (Player* p : players){
+                OrdersList* list = p->getOrders();
+                if (list->size() > 0){
+                    list->get(0)->execute();
+                    list->remove(0);
+                    executed = true;
+                }
             }
         }
 
